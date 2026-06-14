@@ -6,7 +6,20 @@ import pandas as pd
 
 
 def temporal_profile(series: pd.Series) -> dict:
-    parsed = pd.to_datetime(series, errors="coerce", utc=True)
+    # Some CSVs carry values that pandas can't represent (year 9999, etc.).
+    # We catch them, drop them, and keep going.
+    try:
+        parsed = pd.to_datetime(series, errors="coerce", utc=True)
+    except (pd.errors.OutOfBoundsDatetime, ValueError, OverflowError):
+        # Fall back to a slower, value-by-value coercion that silently drops
+        # the offending rows.
+        def _safe(v):
+            try:
+                return pd.Timestamp(v, tz="UTC")
+            except Exception:
+                return pd.NaT
+
+        parsed = series.map(_safe)
     parsed = parsed.dropna()
     if parsed.empty:
         return {}

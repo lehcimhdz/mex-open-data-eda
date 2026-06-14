@@ -64,17 +64,46 @@ async def download_csv(
     sample = text[:4096]
     delim = _sniff_delim(sample)
 
-    df = pd.read_csv(
-        io.StringIO(text),
+    df = _parse_with_fallback(text, delim, cap_rows)
+    return Download(
+        raw_bytes=len(raw),
+        truncated=len(raw) >= cap_bytes,
+        delimiter=delim,
+        df=df,
+    )
+
+
+def _parse_with_fallback(text: str, delim: str, cap_rows: int) -> pd.DataFrame:
+    """Try the fast C parser, fall back to the tolerant Python parser, then
+    fall back to QUOTE_NONE for sources that don't escape quotes properly."""
+    common = dict(
         sep=delim,
         nrows=cap_rows,
         low_memory=False,
         encoding_errors="replace",
         on_bad_lines="skip",
     )
-    return Download(
-        raw_bytes=len(raw),
-        truncated=len(raw) >= cap_bytes,
-        delimiter=delim,
-        df=df,
+    # First attempt: C engine (fast, strict).
+    try:
+        return pd.read_csv(io.StringIO(text), **common)
+    except Exception as exc:
+        log.debug("c-engine parse failed: %s", exc)
+    # Second attempt: Python engine (tolerant of weird whitespace + bad lines).
+    try:
+        return pd.read_csv(
+            io.StringIO(text),
+            engine="python",
+            **{k: v for k, v in common.items() if k != "low_memory"},
+        )
+    except Exception as exc:
+        log.debug("python-engine parse failed: %s", exc)
+    # Last resort: ignore quotes entirely — works for CSVs whose source
+    # forgot to escape internal quotes (EOF inside string errors).
+    import csv as csvmod
+
+    return pd.read_csv(
+        io.StringIO(text),
+        engine="python",
+        quoting=csvmod.QUOTE_NONE,
+        **{k: v for k, v in common.items() if k != "low_memory"},
     )
